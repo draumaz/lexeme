@@ -62,7 +62,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
@@ -135,31 +143,65 @@ fun TableView(table: Block.Table) {
     }
 }
 
+private val mainHandler = Handler(Looper.getMainLooper())
+
 /** Smallest the grid is scaled to before it scrolls instead; below this text gets hard to read. */
 private const val MIN_SCALE = 0.72f
 
 @Composable
 private fun GridLayout(grid: TableGrid, inflection: Boolean, available: Int) {
+    val policy = remember(grid, available) { GridPolicy(grid, available) }
     Layout(content = {
         grid.cells.forEach { CellBox(it, grid, inflection) }
-    }) { measurables, constraints ->
+    }, measurePolicy = policy)
+}
+
+/**
+ * Lays cells out on the grid. Intrinsics are answered from the same column and row solve
+ * rather than Compose's default, which reruns [measure] and so queries every cell again: a
+ * table nested in a cell is asked for intrinsics by the outer grid, and those reruns multiplied
+ * into multi-second stalls on Turkish conjugations.
+ */
+private class GridPolicy(private val grid: TableGrid, private val available: Int) : MeasurePolicy {
+    private class Solve(val x: IntArray, val y: IntArray, val scale: Float)
+
+    // Parents ask a nested grid the same intrinsic question many times in one pass, and each
+    // answer lays out every cell's text again. Answers hold for the frame, so they're kept
+    // until the frame's work is done; anything that changes a cell's size lands in a later one.
+    private val memo = HashMap<Long, Any>()
+    private var clearPosted = false
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : Any> IntrinsicMeasureScope.remembered(kind: Int, width: Int, compute: () -> T): T {
+        if (!clearPosted) {
+            clearPosted = true
+            mainHandler.post { memo.clear(); clearPosted = false }
+        }
+        val key = (width.toLong() shl 3) or (kind.toLong() shl 1) or (if (isLookingAhead) 1L else 0L)
+        return memo.getOrPut(key, compute) as T
+    }
+
+    private fun IntrinsicMeasureScope.columns(ms: List<IntrinsicMeasurable>, maxWidth: Int): Pair<IntArray, Float> =
+        remembered(0, maxWidth) { solveColumns(ms, maxWidth) }
+
+    private fun IntrinsicMeasureScope.solveColumns(ms: List<IntrinsicMeasurable>, maxWidth: Int): Pair<IntArray, Float> {
         val gap = 3.dp.roundToPx()
         val maxCell = 260.dp.roundToPx()
         // A nested table gets no width from outside, so it fits whatever its cell is given.
-        val room = if (constraints.hasBoundedWidth) minOf(available, constraints.maxWidth) else available
+        val room = if (maxWidth != Constraints.Infinity) minOf(available, maxWidth) else available
         // A cell holding a whole table isn't held to one column's width.
-        val cap = IntArray(measurables.size) {
+        val cap = IntArray(ms.size) {
             if (grid.cells[it].cell.blocks.any { b -> b is Block.Table }) Int.MAX_VALUE else maxCell
         }
         val minCell = 36.dp.roundToPx()
         val n = grid.columns
         val gaps = gap * (n - 1).coerceAtLeast(0)
-        val preferred = IntArray(measurables.size) {
-            measurables[it].maxIntrinsicWidth(Constraints.Infinity).coerceAtMost(if (cap[it] == Int.MAX_VALUE) cap[it] else cap[it] * grid.cells[it].colspan)
+        val preferred = IntArray(ms.size) {
+            ms[it].maxIntrinsicWidth(Constraints.Infinity).coerceAtMost(if (cap[it] == Int.MAX_VALUE) cap[it] else cap[it] * grid.cells[it].colspan)
         }
         // A column can't go narrower than its longest unbreakable word.
-        val narrowest = IntArray(measurables.size) {
-            measurables[it].minIntrinsicWidth(Constraints.Infinity).coerceAtMost(preferred[it])
+        val narrowest = IntArray(ms.size) {
+            ms[it].minIntrinsicWidth(Constraints.Infinity).coerceAtMost(preferred[it])
         }
         val pref = IntArray(n)
         val min = IntArray(n)
@@ -204,10 +246,17 @@ private fun GridLayout(grid: TableGrid, inflection: Boolean, available: Int) {
         }
         val x = IntArray(n + 1)
         for (k in 0 until n) x[k + 1] = x[k] + cols[k] + gap
-        fun width(c: PlacedCell) = x[minOf(c.col + c.colspan, n)] - x[c.col] - gap
+        return x to scale
+    }
 
+    private fun IntrinsicMeasureScope.solve(ms: List<IntrinsicMeasurable>, maxWidth: Int): Solve =
+        remembered(1, maxWidth) { solveRows(ms, maxWidth) }
+
+    private fun IntrinsicMeasureScope.solveRows(ms: List<IntrinsicMeasurable>, maxWidth: Int): Solve {
+        val gap = 3.dp.roundToPx()
+        val (x, scale) = columns(ms, maxWidth)
         val rows = IntArray(grid.rows)
-        val heights = IntArray(measurables.size) { measurables[it].minIntrinsicHeight(width(grid.cells[it])) }
+        val heights = IntArray(ms.size) { ms[it].minIntrinsicHeight(cellWidth(x, grid.cells[it], gap)) }
         grid.cells.forEachIndexed { i, c -> if (c.rowspan == 1) rows[c.row] = maxOf(rows[c.row], heights[i]) }
         grid.cells.forEachIndexed { i, c ->
             if (c.rowspan > 1) {
@@ -220,21 +269,32 @@ private fun GridLayout(grid: TableGrid, inflection: Boolean, available: Int) {
         }
         val y = IntArray(grid.rows + 1)
         for (r in 0 until grid.rows) y[r + 1] = y[r] + rows[r] + gap
-        fun height(c: PlacedCell) = y[minOf(c.row + c.rowspan, grid.rows)] - y[c.row] - gap
+        return Solve(x, y, scale)
+    }
 
+    private fun cellWidth(x: IntArray, c: PlacedCell, gap: Int) =
+        (x[minOf(c.col + c.colspan, grid.columns)] - x[c.col] - gap).coerceAtLeast(0)
+
+    private fun cellHeight(y: IntArray, c: PlacedCell, gap: Int) =
+        (y[minOf(c.row + c.rowspan, grid.rows)] - y[c.row] - gap).coerceAtLeast(0)
+
+    private fun total(edges: IntArray, gap: Int) = (edges.last() - gap).coerceAtLeast(0)
+
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val gap = 3.dp.roundToPx()
+        val s = solve(measurables, constraints.maxWidth)
         val placeables = measurables.mapIndexed { i, m ->
             val c = grid.cells[i]
-            m.measure(Constraints.fixed(width(c).coerceAtLeast(0), height(c).coerceAtLeast(0)))
+            m.measure(Constraints.fixed(cellWidth(s.x, c, gap), cellHeight(s.y, c, gap)))
         }
-        val w = (x[n] - gap).coerceAtLeast(0)
-        val h = (y[grid.rows] - gap).coerceAtLeast(0)
-        layout(ceil(w * scale).toInt(), ceil(h * scale).toInt()) {
+        val scale = s.scale
+        return layout(ceil(total(s.x, gap) * scale).toInt(), ceil(total(s.y, gap) * scale).toInt()) {
             placeables.forEachIndexed { i, p ->
                 val c = grid.cells[i]
                 if (scale == 1f) {
-                    p.place(x[c.col], y[c.row])
+                    p.place(s.x[c.col], s.y[c.row])
                 } else {
-                    p.placeWithLayer((x[c.col] * scale).roundToInt(), (y[c.row] * scale).roundToInt()) {
+                    p.placeWithLayer((s.x[c.col] * scale).roundToInt(), (s.y[c.row] * scale).roundToInt()) {
                         scaleX = scale
                         scaleY = scale
                         transformOrigin = TransformOrigin(0f, 0f)
@@ -243,6 +303,22 @@ private fun GridLayout(grid: TableGrid, inflection: Boolean, available: Int) {
             }
         }
     }
+
+    // Unbounded width, as the default intrinsics measured with: the grid at its preferred size.
+    private fun IntrinsicMeasureScope.width(ms: List<IntrinsicMeasurable>): Int {
+        val (x, scale) = columns(ms, Constraints.Infinity)
+        return ceil(total(x, 3.dp.roundToPx()) * scale).toInt()
+    }
+
+    private fun IntrinsicMeasureScope.height(ms: List<IntrinsicMeasurable>, width: Int): Int {
+        val s = solve(ms, width)
+        return ceil(total(s.y, 3.dp.roundToPx()) * s.scale).toInt()
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int) = width(measurables)
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int) = width(measurables)
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int) = height(measurables, width)
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int) = height(measurables, width)
 }
 
 /** Fades whichever edge still has table beyond it. */
