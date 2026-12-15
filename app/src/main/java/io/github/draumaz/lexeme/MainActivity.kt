@@ -56,14 +56,14 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
-    /** "Look up" from another app's text selection, shared text, or a wiktionary.org link. */
+    /** "Look up" from a text selection, a shared text search, or a wiktionary.org link. */
     private fun handle(intent: Intent?) {
         intent ?: return
         when (intent.action) {
             Intent.ACTION_PROCESS_TEXT ->
                 intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.let(vm::open)
             Intent.ACTION_SEND ->
-                intent.getStringExtra(Intent.EXTRA_TEXT)?.let(vm::open)
+                intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let(vm::search)
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
                 // A path, not a form: "+" is literal (C++), only %XX escapes decode.

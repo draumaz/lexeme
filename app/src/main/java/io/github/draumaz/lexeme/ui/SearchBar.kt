@@ -88,6 +88,9 @@ fun SearchBar(
     fromBottom: Boolean = false,
     /** Applied to the field itself, outermost; the docked bar passes its shared-bounds morph here. */
     fieldModifier: Modifier = Modifier,
+    /** A search shared from another app, applied once to the local field and then acknowledged. */
+    externalSearch: SearchRequest? = null,
+    onExternalSearchApplied: (Long) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.Dp>()
@@ -112,6 +115,11 @@ fun SearchBar(
     fun setText(text: String) {
         field = TextFieldValue(text, TextRange(text.length))
         onQueryChange(text)
+    }
+    LaunchedEffect(externalSearch) {
+        val request = externalSearch ?: return@LaunchedEffect
+        setText(request.text)
+        onExternalSearchApplied(request.id)
     }
     LaunchedEffect(query, focused) {
         if (!focused && field.text != query) field = TextFieldValue(query, TextRange(query.length))

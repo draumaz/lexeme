@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -144,8 +145,12 @@ fun LexemeRoot(
     var settingsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // Set by the search scallop; the docked bar composes (morphing out of it), then takes focus.
     var dockedSearch by remember { mutableStateOf(false) }
+    // A shared search, handed to the bar to replace its local field text exactly once.
+    var incomingSearch by remember { mutableStateOf<SearchRequest?>(null) }
+    // Bumped per share so focus is requested again even when search was already open.
+    var searchFocusTick by remember { mutableIntStateOf(0) }
     val dockedFocus = remember { FocusRequester() }
-    LaunchedEffect(dockedSearch) {
+    LaunchedEffect(dockedSearch, searchFocusTick) {
         if (dockedSearch) {
             androidx.compose.runtime.withFrameNanos { }
             dockedFocus.requestFocus()
@@ -207,6 +212,19 @@ fun LexemeRoot(
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
+
+    LaunchedEffect(Unit) {
+        vm.searchRequests.collect { request ->
+            // Search is drawn below these overlays; close them so it is actually visible.
+            settingsOpen = false
+            find.reset()
+            imageViewer.close()
+            vm.query.value = request.text
+            incomingSearch = request
+            dockedSearch = true
+            searchFocusTick++
+        }
+    }
 
     fun submit(text: String) {
         if (text.isBlank()) return
@@ -470,6 +488,10 @@ fun LexemeRoot(
                         animatedVisibilityScope = this,
                         boundsTransform = SearchMorphBounds,
                     ),
+                    externalSearch = incomingSearch,
+                    onExternalSearchApplied = { id ->
+                        if (incomingSearch?.id == id) incomingSearch = null
+                    },
                 )
             }
 

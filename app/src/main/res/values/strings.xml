@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Lexeme</string>
     <string name="process_text_label">Look up in Lexeme</string>
+    <string name="share_text_label">Search in Lexeme</string>
 </resources>

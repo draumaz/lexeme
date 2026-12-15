@@ -103,6 +103,11 @@ class LexemeViewModel(app: Application) : AndroidViewModel(app) {
     /** One-shot snackbar messages. */
     val messages = _messages.receiveAsFlow()
 
+    private var nextSearchId = 1L
+    private val _searchRequests = Channel<SearchRequest>(Channel.BUFFERED)
+    /** One-shot requests from an Android share to open search with prefilled text. */
+    val searchRequests = _searchRequests.receiveAsFlow()
+
     /**
      * Type-ahead titles, tagged with the query they answer: they arrive debounced, so the UI
      * only treats them as current (highlight, Enter picks the top one) once they match the field.
@@ -121,6 +126,12 @@ class LexemeViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Suggestions("", emptyList()))
+
+    /** Queues shared text for the search field. Blank shares are ignored. */
+    fun search(text: String) {
+        val query = sharedSearchQuery(text) ?: return
+        _searchRequests.trySend(SearchRequest(nextSearchId++, query))
+    }
 
     fun open(title: String, fragment: String? = null) {
         val t = title.trim()

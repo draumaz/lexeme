@@ -31,6 +31,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Text highlighted in another app and shared to Lexeme becomes a search. -->
+            <intent-filter android:label="@string/share_text_label">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
             <!-- Opening en.wiktionary.org links offers this app (not a verified App Link: we don't own the domain). -->
             <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />
